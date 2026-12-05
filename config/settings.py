@@ -56,8 +56,6 @@ APPWRITE_API_KEY = os.getenv("APPWRITE_API_KEY", "").strip()
 APPWRITE_DATABASE_ID = os.getenv("APPWRITE_DATABASE_ID", "").strip()
 APPWRITE_TABLE_ID = os.getenv("APPWRITE_TABLE_ID", "").strip()
 APPWRITE_FINGERPRINT_SECRET = os.getenv("APPWRITE_FINGERPRINT_SECRET", "")
-# Only required while migrating legacy encrypted rows with `migrate_civil_ids`.
-APPWRITE_ID_ENCRYPTION_KEY = os.getenv("APPWRITE_ID_ENCRYPTION_KEY", "").strip()
 
 APPWRITE_STATISTICS_ENABLED = all((
     APPWRITE_ENDPOINT,
