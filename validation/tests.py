@@ -1,9 +1,35 @@
 import hmac
 import json
+from runpy import run_path
 from unittest.mock import patch
 
 import requests
+from django.conf import settings
 from django.test import Client, SimpleTestCase, override_settings
+
+
+class DeploymentSettingsTests(SimpleTestCase):
+    def test_partial_appwrite_setup_allows_django_startup(self):
+        production_env = {
+            "VERCEL_ENV": "production",
+            "VERCEL_PROJECT_PRODUCTION_URL": "api.example",
+            "DJANGO_SECRET_KEY": "test-only-signing-key",
+            "APPWRITE_ENDPOINT": "https://appwrite.example/v1",
+            "APPWRITE_PROJECT_ID": "test-project",
+            "APPWRITE_API_KEY": "test-key",
+            "APPWRITE_DATABASE_ID": "test-database",
+        }
+        settings_path = str(settings.BASE_DIR / "config" / "settings.py")
+        with patch.dict("os.environ", production_env, clear=True):
+            self.assertIs(run_path(settings_path)["APPWRITE_STATISTICS_ENABLED"], False)
+
+        completed_env = {
+            **production_env,
+            "APPWRITE_TABLE_ID": "test-table",
+            "APPWRITE_FINGERPRINT_SECRET": "test-only-fingerprint-secret-value",
+        }
+        with patch.dict("os.environ", completed_env, clear=True):
+            self.assertIs(run_path(settings_path)["APPWRITE_STATISTICS_ENABLED"], True)
 
 
 @override_settings(APPWRITE_STATISTICS_ENABLED=False)

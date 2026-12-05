@@ -57,24 +57,16 @@ APPWRITE_DATABASE_ID = os.getenv("APPWRITE_DATABASE_ID", "").strip()
 APPWRITE_TABLE_ID = os.getenv("APPWRITE_TABLE_ID", "").strip()
 APPWRITE_FINGERPRINT_SECRET = os.getenv("APPWRITE_FINGERPRINT_SECRET", "")
 
-statistics_settings = {
-    "APPWRITE_API_KEY": APPWRITE_API_KEY,
-    "APPWRITE_DATABASE_ID": APPWRITE_DATABASE_ID,
-    "APPWRITE_TABLE_ID": APPWRITE_TABLE_ID,
-    "APPWRITE_FINGERPRINT_SECRET": APPWRITE_FINGERPRINT_SECRET,
-}
-APPWRITE_STATISTICS_ENABLED = any(statistics_settings.values())
+APPWRITE_STATISTICS_ENABLED = all((
+    APPWRITE_ENDPOINT,
+    APPWRITE_PROJECT_ID,
+    APPWRITE_API_KEY,
+    APPWRITE_DATABASE_ID,
+    APPWRITE_TABLE_ID,
+    APPWRITE_FINGERPRINT_SECRET,
+))
 
 if APPWRITE_STATISTICS_ENABLED:
-    required = {
-        **statistics_settings,
-        "APPWRITE_ENDPOINT": APPWRITE_ENDPOINT,
-        "APPWRITE_PROJECT_ID": APPWRITE_PROJECT_ID,
-    }
-    missing = [name for name, value in required.items() if not value]
-    if missing:
-        raise ImproperlyConfigured("Missing Appwrite settings: " + ", ".join(missing))
-
     endpoint = urlsplit(APPWRITE_ENDPOINT)
     if endpoint.scheme != "https" or not endpoint.hostname:
         raise ImproperlyConfigured("APPWRITE_ENDPOINT must use HTTPS.")

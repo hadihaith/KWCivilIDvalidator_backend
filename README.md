@@ -13,7 +13,7 @@ python manage.py test
 python manage.py runserver
 ```
 
-The API works with statistics disabled when the Appwrite credential, database, table, and fingerprint secret fields are all blank. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
+The API runs with statistics disabled until all Appwrite settings are present. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
 
 ## API
 
@@ -78,7 +78,7 @@ Each 12-digit submission can create one Appwrite row with its checksum outcome, 
    | `APPWRITE_TABLE_ID` | The private TablesDB table ID |
    | `APPWRITE_FINGERPRINT_SECRET` | A separate random secret generated with the same command |
 
-   To deploy with validation only, omit the Appwrite API key, database ID, table ID, and fingerprint secret together. The four values enable statistics when supplied together.
+   You can add the Appwrite settings as you create the database and table. The checksum API is available while setup is incomplete, and statistics start once all six Appwrite variables are set and the project is redeployed.
 
 4. After deploying, open `https://YOUR_API_HOST/health/` and check that it returns `{"status":"ok"}`. Send the synthetic request from the API example to the deployed `/api/v1/validate/` route to check the checksum and the Appwrite write status.
 
