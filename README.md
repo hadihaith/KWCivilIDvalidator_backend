@@ -40,7 +40,19 @@ Example response for this synthetic input:
 
 Well-formed inputs return HTTP 200 for either checksum outcome. When the computed check digit would be 10 or 11, `expected_check_digit` is `null` and the checksum fails. Format or JSON errors return 400, the wrong HTTP method returns 405, a body over 4 KiB returns 413, and an unsupported content type returns 415.
 
-`GET /health/` checks that Django is serving requests. The validation API accepts anonymous requests and uses no browser cookies. `CORS_ALLOWED_ORIGINS` tells browsers which Astro origins can read API responses. Restricting who can submit validations requires authentication in Django.
+### Reverse lookup
+
+Send a JSON POST to `/api/v1/reverse/` with a `birth_date` string in `YYYY-MM-DD` format. Dates are supported from January 1, 1900 through today in Kuwait, within the 20th and 21st century encodings.
+
+```sh
+curl http://127.0.0.1:8000/api/v1/reverse/ \
+  -H 'Content-Type: application/json' \
+  --data '{"birth_date":"2005-06-04"}'
+```
+
+The response has a seven-digit `prefix` (in this case `3050604`) and a `candidates` array. The first digit is `2` for 1900–1999 and `3` for 2000–2099, followed by the two-digit year, month, and day. The API tries every four-digit serial from `0000` to `9999` and adds the computed check digit when it fits in one digit. Candidates are 12-digit strings sorted by serial. Official records are required to confirm issuance. Reverse lookup computes the results without querying or writing to Appwrite.
+
+`GET /health/` checks that Django is serving requests. Both API routes accept anonymous requests and use no browser cookies. `CORS_ALLOWED_ORIGINS` tells browsers which Astro origins can read API responses. Restricting who can submit validations requires authentication in Django.
 
 ## Private Appwrite storage
 

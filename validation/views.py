@@ -8,6 +8,7 @@ from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_safe
 
 from .checksum import checksum_result, normalize_civil_id
+from .reverse_lookup import parse_birth_date, possible_civil_ids
 from .statistics import record_validation
 
 
@@ -16,14 +17,10 @@ def health(request):
     return JsonResponse({"status": "ok"})
 
 
-@csrf_exempt
-@never_cache
-@sensitive_variables("payload", "civil_id")
-def validate(request):
-    # This JSON endpoint has no session or cookie-based authentication.
+def read_json_post(request, method_error):
     if request.method != "POST":
         return JsonResponse(
-            {"error": "Use POST for Civil ID validation."},
+            {"error": method_error},
             status=405,
             headers={"Allow": "POST"},
         )
@@ -32,11 +29,21 @@ def validate(request):
         return JsonResponse({"error": "Send a JSON request body."}, status=415)
 
     try:
-        payload = json.loads(request.body)
+        return json.loads(request.body)
     except RequestDataTooBig:
         return JsonResponse({"error": "Request body exceeds 4 KiB."}, status=413)
     except (ValueError, RecursionError):
         return JsonResponse({"error": "Request body must contain valid JSON."}, status=400)
+
+
+# Both JSON endpoints are anonymous and use no session or cookie-based authentication.
+@csrf_exempt
+@never_cache
+@sensitive_variables("payload", "civil_id")
+def validate(request):
+    payload = read_json_post(request, "Use POST for Civil ID validation.")
+    if isinstance(payload, JsonResponse):
+        return payload
 
     civil_id = normalize_civil_id(payload.get("civil_id")) if isinstance(payload, dict) else None
     if civil_id is None:
@@ -45,3 +52,20 @@ def validate(request):
     result = checksum_result(civil_id)
     result["statistics"] = record_validation(civil_id, result["checksum_matches"])
     return JsonResponse(result)
+
+
+@csrf_exempt
+@never_cache
+@sensitive_variables("payload", "birth_date")
+def reverse_lookup(request):
+    payload = read_json_post(request, "Use POST for reverse lookup.")
+    if isinstance(payload, JsonResponse):
+        return payload
+
+    birth_date = parse_birth_date(payload.get("birth_date")) if isinstance(payload, dict) else None
+    if birth_date is None:
+        return JsonResponse({
+            "error": "Send birth_date in YYYY-MM-DD format, from 1900-01-01 through today in Kuwait.",
+        }, status=400)
+
+    return JsonResponse(possible_civil_ids(birth_date))

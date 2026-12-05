@@ -17,12 +17,17 @@ def normalize_civil_id(value):
     return digits if re.fullmatch(r"[0-9]{12}", digits) else None
 
 
-def checksum_result(civil_id):
-    """Explain the published checksum for a normalized Civil ID number."""
-    weighted_sum = sum(int(digit) * weight for digit, weight in zip(civil_id[:11], WEIGHTS))
+def checksum_components(first_eleven):
+    weighted_sum = sum(int(digit) * weight for digit, weight in zip(first_eleven, WEIGHTS))
     remainder = weighted_sum % 11
     computed_digit = 11 - remainder
     expected_digit = computed_digit if computed_digit < 10 else None
+    return weighted_sum, remainder, expected_digit
+
+
+def checksum_result(civil_id):
+    """Explain the published checksum for a normalized Civil ID number."""
+    weighted_sum, remainder, expected_digit = checksum_components(civil_id[:11])
     entered_digit = int(civil_id[-1])
 
     return {

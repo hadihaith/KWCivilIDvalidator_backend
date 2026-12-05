@@ -1,4 +1,5 @@
 import hmac
+from datetime import date
 from runpy import run_path
 from unittest.mock import patch
 
@@ -115,6 +116,80 @@ class ValidationTests(SimpleTestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.cookies)
+
+
+class ReverseLookupTests(SimpleTestCase):
+    url = "/api/v1/reverse/"
+
+    def submit(self, birth_date):
+        return self.client.post(self.url, {"birth_date": birth_date}, content_type="application/json")
+
+    @patch("validation.views.record_validation")
+    def test_returns_every_representable_candidate_without_storing_results(self, record):
+        response = self.submit("2005-06-04")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+
+        result = response.json()
+        self.assertEqual(result["prefix"], "3050604")
+        candidates = result["candidates"]
+        self.assertEqual(candidates[0], "305060400003")
+        self.assertEqual(candidates, sorted(set(candidates)))
+
+        weights = (2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2)
+        expected = []
+        for serial in range(10_000):
+            digits = f"3050604{serial:04d}"
+            remainder = sum(int(digit) * weight for digit, weight in zip(digits, weights)) % 11
+            if remainder >= 2:
+                expected.append(f"{digits}{11 - remainder}")
+
+        self.assertEqual(candidates, expected)
+        record.assert_not_called()
+
+    def test_century_boundary_and_leap_day(self):
+        for birth_date, prefix in [
+            ("1900-01-01", "2000101"),
+            ("1999-12-31", "2991231"),
+            ("2000-01-01", "3000101"),
+            ("2000-02-29", "3000229"),
+        ]:
+            with self.subTest(birth_date=birth_date):
+                response = self.submit(birth_date)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["prefix"], prefix)
+
+    @patch("validation.reverse_lookup.datetime")
+    def test_dates_use_the_current_day_in_kuwait(self, clock):
+        clock.now.return_value.date.return_value = date(2026, 12, 5)
+        self.assertEqual(self.submit("2026-12-05").status_code, 200)
+        self.assertEqual(self.submit("2026-12-06").status_code, 400)
+        self.assertEqual(clock.now.call_args.args[0].key, "Asia/Kuwait")
+
+    def test_invalid_dates_and_request_shapes(self):
+        for birth_date in [None, 20050604, "", "20050604", "2005-6-04", "2005-02-29",
+                           "1900-02-29", "1899-12-31", "2100-01-01"]:
+            with self.subTest(birth_date=birth_date):
+                self.assertEqual(self.submit(birth_date).status_code, 400)
+
+        for invalid_json in ["{", "[]", "null", "{}"]:
+            with self.subTest(invalid_json=invalid_json):
+                response = self.client.post(self.url, invalid_json, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+
+        self.assertEqual(self.client.post(self.url, " " * 4097, content_type="application/json").status_code, 413)
+        self.assertEqual(self.client.post(self.url, {"birth_date": "2005-06-04"}).status_code, 415)
+        self.assertEqual(self.client.get(self.url).status_code, 405)
+
+    @override_settings(CORS_ALLOWED_ORIGINS=["https://frontend.example"])
+    def test_cors_accepts_the_frontend_origin(self):
+        response = self.client.options(self.url, headers={
+            "Origin": "https://frontend.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type",
+        })
+        self.assertEqual(response["Access-Control-Allow-Origin"], "https://frontend.example")
+        self.assertIn("content-type", response["Access-Control-Allow-Headers"])
 
 
 @override_settings(
