@@ -13,7 +13,7 @@ python manage.py test
 python manage.py runserver
 ```
 
-The API checks checksums independently of storage. Saving matching numbers requires all Appwrite settings. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
+The API checks the encoded birth date and checksum independently of storage. Saving numbers that pass both checks requires all Appwrite settings. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
 
 ## API
 
@@ -22,23 +22,27 @@ Send a JSON POST to `/api/v1/validate/` with a `civil_id` string. Keep any leadi
 ```sh
 curl http://127.0.0.1:8000/api/v1/validate/ \
   -H 'Content-Type: application/json' \
-  --data '{"civil_id":"000000000027"}'
+  --data '{"civil_id":"222222222227"}'
 ```
 
-Example response for this synthetic input:
+This example matches the checksum and fails validation because the month is 22.
 
 ```json
 {
   "checksum_matches": true,
-  "weighted_sum": 4,
+  "weighted_sum": 114,
   "remainder": 4,
   "expected_check_digit": 7,
   "entered_check_digit": 7,
-  "statistics": "disabled"
+  "birth_date_error": "invalid_calendar_date",
+  "valid": false,
+  "statistics": "skipped"
 }
 ```
 
-Well-formed inputs return HTTP 200 for either checksum outcome. When the computed check digit would be 10 or 11, `expected_check_digit` is `null` and the checksum fails. Format or JSON errors return 400, the wrong HTTP method returns 405, a body over 4 KiB returns 413, and an unsupported content type returns 415.
+`valid` indicates that the checksum and encoded birth date both pass. A birth date uses century digit `2` for 1900–1999 or `3` for 2000–2099, followed by a calendar-valid `YYMMDD` on or before today in Kuwait. `birth_date_error` is `null` for a valid date and otherwise reports `unsupported_century`, `invalid_calendar_date`, or `future_date`.
+
+Well-formed inputs return HTTP 200 for either validation outcome. When the computed check digit would be 10 or 11, `expected_check_digit` is `null` and the checksum fails. Format or JSON errors return 400, the wrong HTTP method returns 405, a body over 4 KiB returns 413, and an unsupported content type returns 415.
 
 ### Reverse lookup
 
@@ -69,7 +73,7 @@ The endpoint and project ID are already in `.env.example`. In that Appwrite proj
 3. Create a server API key with the `rows.write` scope. Add the key and the actual database and table IDs to `.env` as `APPWRITE_API_KEY`, `APPWRITE_DATABASE_ID`, and `APPWRITE_TABLE_ID`.
 4. Generate a separate secret with `python -c 'import secrets; print(secrets.token_hex(32))'` and set it as `APPWRITE_FINGERPRINT_SECRET`. Keep this secret stable so repeated numbers group together over time. Store these values only in the server environment or its private `.env`.
 
-A matching Civil ID is stored as the normalized 12-digit value in `civil_id`. A keyed SHA-256 fingerprint identifies the number and provides a stable row ID, and repeated checks update the same row. A successful save returns `statistics: "recorded"`. A mismatch returns `statistics: "skipped"` and creates no row. `disabled` means storage settings are incomplete. `unconfirmed` means the validator could not confirm a write, which can happen after a timeout.
+A Civil ID that passes both checks is stored as the normalized 12-digit value in `civil_id`. A keyed SHA-256 fingerprint identifies the number and provides a stable row ID, and repeated checks update the same row. A successful save returns `statistics: "recorded"`. A checksum mismatch or a rejected birth date returns `statistics: "skipped"` and creates no row. `disabled` means storage settings are incomplete. `unconfirmed` means the validator could not confirm a write, which can happen after a timeout.
 
 The old `civil_id_encrypted` column is no longer read or written. Delete it in the Appwrite Console if it is still present.
 

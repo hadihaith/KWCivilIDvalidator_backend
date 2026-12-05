@@ -40,34 +40,55 @@ class ValidationTests(SimpleTestCase):
         return self.client.post(self.url, {"civil_id": civil_id}, content_type="application/json")
 
     def test_matching_checksum_explains_result(self):
-        response = self.submit("000000000027")
+        response = self.submit("305060412346")
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response["Cache-Control"])
         self.assertEqual(response.json(), {
             "checksum_matches": True,
-            "weighted_sum": 4,
-            "remainder": 4,
-            "expected_check_digit": 7,
-            "entered_check_digit": 7,
+            "weighted_sum": 159,
+            "remainder": 5,
+            "expected_check_digit": 6,
+            "entered_check_digit": 6,
+            "birth_date_error": None,
+            "valid": True,
             "statistics": "disabled",
         })
 
     def test_mismatch_and_unrepresentable_check_digits(self):
         for civil_id, expected_digit in [
-            ("000000000028", 7),
-            ("000000000000", None),
-            ("010000000000", None),
+            ("305060412347", 6),
+            ("305060400020", None),
+            ("305060400070", None),
         ]:
             with self.subTest(civil_id=civil_id):
                 response = self.submit(civil_id)
                 self.assertEqual(response.status_code, 200)
-                self.assertIs(response.json()["checksum_matches"], False)
+                self.assertFalse(response.json()["checksum_matches"])
+                self.assertFalse(response.json()["valid"])
+                self.assertIsNone(response.json()["birth_date_error"])
                 self.assertEqual(response.json()["expected_check_digit"], expected_digit)
                 self.assertEqual(response.json()["statistics"], "skipped")
 
-    def test_normalized_digits_preserve_leading_zeroes(self):
-        response = self.submit("٠٠٠٠-۰۰۰۰ ۰۰۲۷")
-        self.assertTrue(response.json()["checksum_matches"])
+    def test_normalizes_digits_and_separators(self):
+        response = self.submit("٣٠٥٠-۶۰۴۱ ۲۳۴۶")
+        self.assertTrue(response.json()["valid"])
+
+    @patch("validation.birth_date.datetime")
+    def test_encoded_birth_date_uses_kuwait_today(self, clock):
+        clock.now.return_value.date.return_value = date(2026, 12, 5)
+
+        for number in ["205060400005", "300022900004", "326120500018"]:
+            with self.subTest(number=number):
+                response = self.submit(number).json()
+                self.assertTrue(response["valid"])
+                self.assertIsNone(response["birth_date_error"])
+
+        future = self.submit("326120600019").json()
+        self.assertTrue(future["checksum_matches"])
+        self.assertFalse(future["valid"])
+        self.assertEqual(future["birth_date_error"], "future_date")
+        self.assertEqual(future["statistics"], "skipped")
+        self.assertEqual(clock.now.call_args.args[0].key, "Asia/Kuwait")
 
     @patch("validation.views.record_validation")
     def test_invalid_requests_do_not_create_statistics(self, record):
@@ -82,7 +103,7 @@ class ValidationTests(SimpleTestCase):
 
         large_request = self.client.post(self.url, " " * 4097, content_type="application/json")
         self.assertEqual(large_request.status_code, 413)
-        self.assertEqual(self.client.post(self.url, {"civil_id": "000000000027"}).status_code, 415)
+        self.assertEqual(self.client.post(self.url, {"civil_id": "305060412346"}).status_code, 415)
         self.assertEqual(self.client.get(self.url).status_code, 405)
         record.assert_not_called()
 
@@ -112,7 +133,7 @@ class ValidationTests(SimpleTestCase):
     def test_json_validation_is_sessionless(self):
         client = Client(enforce_csrf_checks=True)
         response = client.post(
-            self.url, {"civil_id": "000000000027"}, content_type="application/json"
+            self.url, {"civil_id": "305060412346"}, content_type="application/json"
         )
         self.assertEqual(response.status_code, 200)
         self.assertFalse(response.cookies)
@@ -159,7 +180,7 @@ class ReverseLookupTests(SimpleTestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.json()["prefix"], prefix)
 
-    @patch("validation.reverse_lookup.datetime")
+    @patch("validation.birth_date.datetime")
     def test_dates_use_the_current_day_in_kuwait(self, clock):
         clock.now.return_value.date.return_value = date(2026, 12, 5)
         self.assertEqual(self.submit("2026-12-05").status_code, 200)
@@ -207,12 +228,12 @@ class AppwriteTests(SimpleTestCase):
     @patch("validation.statistics.requests.put")
     def test_matching_number_is_stored_plaintext_and_uses_one_row_on_retry(self, put):
         remote = put.return_value.__enter__.return_value
-        number = "000000000027"
+        number = "305060412346"
         fingerprint = hmac.digest(
             b"test-fingerprint-secret-for-tablesdb", number.encode(), "sha256"
         ).hex()
 
-        for status, input_number in [(201, number), (200, "٠٠٠٠ ۰۰۰۰-۰۰۲۷")]:
+        for status, input_number in [(201, number), (200, "٣٠٥٠ ۶۰۴۱-۲۳۴۶")]:
             remote.status_code = status
             response = self.client.post(self.url, {"civil_id": input_number}, content_type="application/json")
             self.assertEqual(response.status_code, 200)
@@ -243,7 +264,7 @@ class AppwriteTests(SimpleTestCase):
     @patch("validation.statistics.requests.put")
     def test_mismatch_is_skipped_even_when_appwrite_is_enabled(self, put):
         response = self.client.post(
-            self.url, {"civil_id": "000000000028"}, content_type="application/json"
+            self.url, {"civil_id": "305060412347"}, content_type="application/json"
         )
 
         self.assertEqual(response.status_code, 200)
@@ -252,11 +273,33 @@ class AppwriteTests(SimpleTestCase):
         put.assert_not_called()
 
     @patch("validation.statistics.requests.put")
+    def test_invalid_birth_dates_are_skipped_even_when_the_checksum_matches(self, put):
+        for number, reason in [
+            ("222222222227", "invalid_calendar_date"),
+            ("305003000003", "invalid_calendar_date"),
+            ("305040000002", "invalid_calendar_date"),
+            ("305043100009", "invalid_calendar_date"),
+            ("301022900009", "invalid_calendar_date"),
+            ("200022900006", "invalid_calendar_date"),
+            ("405060400001", "unsupported_century"),
+        ]:
+            with self.subTest(number=number):
+                response = self.client.post(self.url, {"civil_id": number}, content_type="application/json")
+                self.assertEqual(response.status_code, 200)
+                result = response.json()
+                self.assertTrue(result["checksum_matches"])
+                self.assertFalse(result["valid"])
+                self.assertEqual(result["birth_date_error"], reason)
+                self.assertEqual(result["statistics"], "skipped")
+
+        put.assert_not_called()
+
+    @patch("validation.statistics.requests.put")
     def test_appwrite_timeout_preserves_checksum_verdict(self, put):
         put.side_effect = requests.Timeout("upstream details")
         with self.assertLogs("validation.statistics", "WARNING") as logs:
             response = self.client.post(
-                self.url, {"civil_id": "000000000027"}, content_type="application/json"
+                self.url, {"civil_id": "305060412346"}, content_type="application/json"
             )
 
         self.assertEqual(response.status_code, 200)

@@ -13,9 +13,9 @@ logger = logging.getLogger(__name__)
 
 
 @sensitive_variables("civil_id", "fingerprint", "client")
-def record_validation(civil_id, checksum_matches):
-    """Save a checksum match as a plaintext record in private TablesDB storage."""
-    if not checksum_matches:
+def record_validation(civil_id, valid):
+    """Save a number that passes validation in private TablesDB storage."""
+    if not valid:
         return "skipped"
 
     if not settings.APPWRITE_STATISTICS_ENABLED:

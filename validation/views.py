@@ -7,8 +7,9 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.debug import sensitive_variables
 from django.views.decorators.http import require_safe
 
+from .birth_date import encoded_birth_date_error, parse_birth_date
 from .checksum import checksum_result, normalize_civil_id
-from .reverse_lookup import parse_birth_date, possible_civil_ids
+from .reverse_lookup import possible_civil_ids
 from .statistics import record_validation
 
 
@@ -50,7 +51,11 @@ def validate(request):
         return JsonResponse({"error": "Send civil_id as a string containing 12 digits."}, status=400)
 
     result = checksum_result(civil_id)
-    result["statistics"] = record_validation(civil_id, result["checksum_matches"])
+    birth_date_error = encoded_birth_date_error(civil_id)
+    valid = birth_date_error is None and result["checksum_matches"]
+    result["birth_date_error"] = birth_date_error
+    result["valid"] = valid
+    result["statistics"] = record_validation(civil_id, valid)
     return JsonResponse(result)
 
 
