@@ -1,11 +1,16 @@
 import hmac
-import json
+from io import StringIO
 from runpy import run_path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import requests
+from appwrite.enums.column_status import ColumnStatus
+from appwrite.exception import AppwriteException
 from cryptography.fernet import Fernet
 from django.conf import settings
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import Client, SimpleTestCase, override_settings
 
 
@@ -28,7 +33,6 @@ class DeploymentSettingsTests(SimpleTestCase):
             **production_env,
             "APPWRITE_TABLE_ID": "test-table",
             "APPWRITE_FINGERPRINT_SECRET": "test-only-fingerprint-secret-value",
-            "APPWRITE_ID_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
         }
         with patch.dict("os.environ", completed_env, clear=True):
             self.assertIs(run_path(settings_path)["APPWRITE_STATISTICS_ENABLED"], True)
@@ -128,13 +132,12 @@ class ValidationTests(SimpleTestCase):
     APPWRITE_DATABASE_ID="test-database",
     APPWRITE_TABLE_ID="test-table",
     APPWRITE_FINGERPRINT_SECRET="test-fingerprint-secret-for-tablesdb",
-    APPWRITE_ID_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
 )
 class AppwriteTests(SimpleTestCase):
     url = "/api/v1/validate/"
 
     @patch("validation.statistics.requests.put")
-    def test_matching_number_is_encrypted_and_uses_one_row_on_retry(self, put):
+    def test_matching_number_is_stored_plaintext_and_uses_one_row_on_retry(self, put):
         remote = put.return_value.__enter__.return_value
         number = "000000000027"
         fingerprint = hmac.digest(
@@ -163,9 +166,8 @@ class AppwriteTests(SimpleTestCase):
             self.assertEqual(kwargs["json"]["permissions"], [])
             saved = kwargs["json"]["data"]
             self.assertEqual(saved["id_fingerprint"], fingerprint)
-            token = saved["civil_id_encrypted"].encode("ascii")
-            self.assertEqual(Fernet(settings.APPWRITE_ID_ENCRYPTION_KEY).decrypt(token), number.encode())
-            self.assertNotIn(number, json.dumps(kwargs["json"]))
+            self.assertEqual(saved["civil_id"], number)
+            self.assertNotIn("civil_id_encrypted", saved)
             self.assertNotIn(number, response.content.decode())
 
         self.assertEqual(put.call_count, 2)
@@ -194,3 +196,110 @@ class AppwriteTests(SimpleTestCase):
         self.assertEqual(response.json()["statistics"], "unconfirmed")
         self.assertNotIn("upstream details", "\n".join(logs.output))
         put.assert_called_once()
+
+
+@override_settings(
+    APPWRITE_ENDPOINT="https://appwrite.example/v1",
+    APPWRITE_PROJECT_ID="test-project",
+    APPWRITE_API_KEY="test-key",
+    APPWRITE_DATABASE_ID="test-database",
+    APPWRITE_TABLE_ID="test-table",
+    APPWRITE_ID_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
+)
+class CivilIdMigrationTests(SimpleTestCase):
+    command_path = "validation.management.commands.migrate_civil_ids"
+
+    def setUp(self):
+        self.number = "000000000027"
+        self.token = Fernet(settings.APPWRITE_ID_ENCRYPTION_KEY).encrypt(
+            self.number.encode("ascii")
+        ).decode("ascii")
+        self.tables = MagicMock()
+        self.tables.list_columns.return_value = SimpleNamespace(columns=[
+            SimpleNamespace(key="id_fingerprint", status=ColumnStatus.AVAILABLE, encrypt=False),
+            SimpleNamespace(key="civil_id", status=ColumnStatus.AVAILABLE, encrypt=False),
+            SimpleNamespace(key="civil_id_encrypted", status=ColumnStatus.AVAILABLE, encrypt=False),
+        ])
+        self.tables.list_rows.return_value = SimpleNamespace(rows=[
+            SimpleNamespace(id="row-legacy", data={"civil_id_encrypted": self.token}),
+            SimpleNamespace(id="row-plain", data={"civil_id": "000000000028"}),
+        ])
+
+        service_patcher = patch(f"{self.command_path}.TablesDB", return_value=self.tables)
+        client_patcher = patch(f"{self.command_path}.get_appwrite_client")
+        service_patcher.start()
+        client_patcher.start()
+        self.addCleanup(service_patcher.stop)
+        self.addCleanup(client_patcher.stop)
+
+    def test_backfill_writes_plaintext_without_printing_ids(self):
+        out = StringIO()
+        call_command("migrate_civil_ids", stdout=out, stderr=StringIO())
+
+        self.tables.update_row.assert_called_once_with(
+            "test-database",
+            "test-table",
+            "row-legacy",
+            data={"civil_id": self.number},
+        )
+        self.assertNotIn(self.number, out.getvalue())
+        self.assertNotIn(self.token, out.getvalue())
+
+    def test_creates_plaintext_column_when_missing(self):
+        self.tables.list_columns.side_effect = [
+            SimpleNamespace(columns=[
+                SimpleNamespace(key="id_fingerprint", status=ColumnStatus.AVAILABLE, encrypt=False),
+                SimpleNamespace(key="civil_id_encrypted", status=ColumnStatus.AVAILABLE, encrypt=False),
+            ]),
+            SimpleNamespace(columns=[
+                SimpleNamespace(key="id_fingerprint", status=ColumnStatus.AVAILABLE, encrypt=False),
+                SimpleNamespace(key="civil_id", status=ColumnStatus.AVAILABLE, encrypt=False),
+                SimpleNamespace(key="civil_id_encrypted", status=ColumnStatus.AVAILABLE, encrypt=False),
+            ]),
+        ]
+
+        call_command("migrate_civil_ids", stdout=StringIO(), stderr=StringIO())
+
+        self.tables.create_varchar_column.assert_called_once_with(
+            "test-database",
+            "test-table",
+            "civil_id",
+            12,
+            required=False,
+            encrypt=False,
+            description="Normalized plaintext Kuwait Civil ID.",
+        )
+
+    def test_dry_run_reports_without_writing(self):
+        out = StringIO()
+        call_command("migrate_civil_ids", "--dry-run", stdout=out, stderr=StringIO())
+
+        self.tables.update_row.assert_not_called()
+        self.assertIn("would migrate 1", out.getvalue())
+
+    def test_drop_legacy_removes_encrypted_column(self):
+        out = StringIO()
+        with patch(f"{self.command_path}.Command._wait_for_column"):
+            call_command(
+                "migrate_civil_ids", "--drop-legacy", stdout=out, stderr=StringIO()
+            )
+
+        self.tables.delete_column.assert_called_once_with(
+            "test-database", "test-table", "civil_id_encrypted"
+        )
+        self.assertIn("Deleted the legacy civil_id_encrypted column", out.getvalue())
+
+    def test_drop_legacy_is_refused_after_a_failed_backfill(self):
+        self.tables.update_row.side_effect = AppwriteException("upstream details")
+
+        with self.assertRaisesMessage(CommandError, "Migration incomplete"):
+            call_command("migrate_civil_ids", "--drop-legacy", stdout=StringIO(), stderr=StringIO())
+
+        self.tables.delete_column.assert_not_called()
+
+    def test_dry_run_and_drop_legacy_cannot_be_combined(self):
+        with self.assertRaisesMessage(CommandError, "cannot be used together"):
+            call_command(
+                "migrate_civil_ids", "--dry-run", "--drop-legacy",
+                stdout=StringIO(), stderr=StringIO(),
+            )
