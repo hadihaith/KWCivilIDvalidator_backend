@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from cryptography.fernet import Fernet
 from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
@@ -56,6 +57,7 @@ APPWRITE_API_KEY = os.getenv("APPWRITE_API_KEY", "").strip()
 APPWRITE_DATABASE_ID = os.getenv("APPWRITE_DATABASE_ID", "").strip()
 APPWRITE_TABLE_ID = os.getenv("APPWRITE_TABLE_ID", "").strip()
 APPWRITE_FINGERPRINT_SECRET = os.getenv("APPWRITE_FINGERPRINT_SECRET", "")
+APPWRITE_ID_ENCRYPTION_KEY = os.getenv("APPWRITE_ID_ENCRYPTION_KEY", "").strip()
 
 APPWRITE_STATISTICS_ENABLED = all((
     APPWRITE_ENDPOINT,
@@ -64,6 +66,7 @@ APPWRITE_STATISTICS_ENABLED = all((
     APPWRITE_DATABASE_ID,
     APPWRITE_TABLE_ID,
     APPWRITE_FINGERPRINT_SECRET,
+    APPWRITE_ID_ENCRYPTION_KEY,
 ))
 
 if APPWRITE_STATISTICS_ENABLED:
@@ -72,3 +75,8 @@ if APPWRITE_STATISTICS_ENABLED:
         raise ImproperlyConfigured("APPWRITE_ENDPOINT must use HTTPS.")
     if len(APPWRITE_FINGERPRINT_SECRET) < 32:
         raise ImproperlyConfigured("APPWRITE_FINGERPRINT_SECRET must be at least 32 characters.")
+
+    try:
+        Fernet(APPWRITE_ID_ENCRYPTION_KEY)
+    except ValueError as exc:
+        raise ImproperlyConfigured("APPWRITE_ID_ENCRYPTION_KEY must be a Fernet key.") from exc

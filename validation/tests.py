@@ -4,6 +4,7 @@ from runpy import run_path
 from unittest.mock import patch
 
 import requests
+from cryptography.fernet import Fernet
 from django.conf import settings
 from django.test import Client, SimpleTestCase, override_settings
 
@@ -27,6 +28,7 @@ class DeploymentSettingsTests(SimpleTestCase):
             **production_env,
             "APPWRITE_TABLE_ID": "test-table",
             "APPWRITE_FINGERPRINT_SECRET": "test-only-fingerprint-secret-value",
+            "APPWRITE_ID_ENCRYPTION_KEY": Fernet.generate_key().decode("ascii"),
         }
         with patch.dict("os.environ", completed_env, clear=True):
             self.assertIs(run_path(settings_path)["APPWRITE_STATISTICS_ENABLED"], True)
@@ -63,6 +65,7 @@ class ValidationTests(SimpleTestCase):
                 self.assertEqual(response.status_code, 200)
                 self.assertIs(response.json()["checksum_matches"], False)
                 self.assertEqual(response.json()["expected_check_digit"], expected_digit)
+                self.assertEqual(response.json()["statistics"], "skipped")
 
     def test_normalized_digits_preserve_leading_zeroes(self):
         response = self.submit("٠٠٠٠-۰۰۰۰ ۰۰۲۷")
@@ -104,9 +107,9 @@ class ValidationTests(SimpleTestCase):
         self.assertNotIn("Access-Control-Allow-Origin", denied)
 
     def test_health_does_not_require_appwrite(self):
-        with patch("validation.statistics.requests.post") as post:
+        with patch("validation.statistics.requests.put") as put:
             self.assertEqual(self.client.get("/health/").json(), {"status": "ok"})
-            post.assert_not_called()
+            put.assert_not_called()
 
     def test_json_validation_is_sessionless(self):
         client = Client(enforce_csrf_checks=True)
@@ -125,40 +128,62 @@ class ValidationTests(SimpleTestCase):
     APPWRITE_DATABASE_ID="test-database",
     APPWRITE_TABLE_ID="test-table",
     APPWRITE_FINGERPRINT_SECRET="test-fingerprint-secret-for-tablesdb",
+    APPWRITE_ID_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
 )
 class AppwriteTests(SimpleTestCase):
     url = "/api/v1/validate/"
 
-    @patch("validation.statistics.requests.post")
-    def test_appwrite_receives_only_fingerprint_and_outcome(self, post):
-        post.return_value.__enter__.return_value.status_code = 201
+    @patch("validation.statistics.requests.put")
+    def test_matching_number_is_encrypted_and_uses_one_row_on_retry(self, put):
+        remote = put.return_value.__enter__.return_value
+        number = "000000000027"
+        fingerprint = hmac.digest(
+            b"test-fingerprint-secret-for-tablesdb", number.encode(), "sha256"
+        ).hex()
 
-        for civil_id, matches in [("000000000027", True), ("000000000028", False)]:
-            response = self.client.post(self.url, {"civil_id": civil_id}, content_type="application/json")
+        for status, input_number in [(201, number), (200, "٠٠٠٠ ۰۰۰۰-۰۰۲۷")]:
+            remote.status_code = status
+            response = self.client.post(self.url, {"civil_id": input_number}, content_type="application/json")
+            self.assertEqual(response.status_code, 200)
             self.assertEqual(response.json()["statistics"], "recorded")
-            self.assertEqual(response.json()["checksum_matches"], matches)
 
-            url, = post.call_args.args
-            kwargs = post.call_args.kwargs
-            self.assertEqual(url, "https://appwrite.example/v1/tablesdb/test-database/tables/test-table/rows")
-            self.assertEqual(kwargs["headers"], {"X-Appwrite-Project": "test-project", "X-Appwrite-Key": "test-key"})
+            url, = put.call_args.args
+            kwargs = put.call_args.kwargs
+            self.assertEqual(
+                url,
+                "https://appwrite.example/v1/tablesdb/test-database/tables/test-table/rows/"
+                + fingerprint[:36],
+            )
+            headers = kwargs["headers"]
+            self.assertEqual(headers["x-appwrite-project"], "test-project")
+            self.assertEqual(headers["x-appwrite-key"], "test-key")
+            self.assertEqual(headers["content-type"], "application/json")
+            self.assertEqual(kwargs["timeout"], (3, 5))
             self.assertFalse(kwargs["allow_redirects"])
             self.assertEqual(kwargs["json"]["permissions"], [])
-            self.assertEqual(kwargs["json"]["data"], {
-                "id_fingerprint": hmac.digest(
-                    b"test-fingerprint-secret-for-tablesdb", civil_id.encode(), "sha256"
-                ).hex(),
-                "checksum_matches": matches,
-            })
-            self.assertNotIn(civil_id, json.dumps(kwargs["json"]))
-            self.assertNotIn(civil_id, response.content.decode())
+            saved = kwargs["json"]["data"]
+            self.assertEqual(saved["id_fingerprint"], fingerprint)
+            token = saved["civil_id_encrypted"].encode("ascii")
+            self.assertEqual(Fernet(settings.APPWRITE_ID_ENCRYPTION_KEY).decrypt(token), number.encode())
+            self.assertNotIn(number, json.dumps(kwargs["json"]))
+            self.assertNotIn(number, response.content.decode())
 
-        first, second = post.call_args_list
-        self.assertNotEqual(first.kwargs["json"]["rowId"], second.kwargs["json"]["rowId"])
+        self.assertEqual(put.call_count, 2)
 
-    @patch("validation.statistics.requests.post")
-    def test_appwrite_timeout_preserves_checksum_verdict(self, post):
-        post.side_effect = requests.Timeout("upstream details")
+    @patch("validation.statistics.requests.put")
+    def test_mismatch_is_skipped_even_when_appwrite_is_enabled(self, put):
+        response = self.client.post(
+            self.url, {"civil_id": "000000000028"}, content_type="application/json"
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["checksum_matches"])
+        self.assertEqual(response.json()["statistics"], "skipped")
+        put.assert_not_called()
+
+    @patch("validation.statistics.requests.put")
+    def test_appwrite_timeout_preserves_checksum_verdict(self, put):
+        put.side_effect = requests.Timeout("upstream details")
         with self.assertLogs("validation.statistics", "WARNING") as logs:
             response = self.client.post(
                 self.url, {"civil_id": "000000000027"}, content_type="application/json"
@@ -168,4 +193,4 @@ class AppwriteTests(SimpleTestCase):
         self.assertTrue(response.json()["checksum_matches"])
         self.assertEqual(response.json()["statistics"], "unconfirmed")
         self.assertNotIn("upstream details", "\n".join(logs.output))
-        post.assert_called_once()
+        put.assert_called_once()

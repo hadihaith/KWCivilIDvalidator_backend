@@ -13,7 +13,7 @@ python manage.py test
 python manage.py runserver
 ```
 
-The API runs with statistics disabled until all Appwrite settings are present. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
+The API checks checksums independently of storage. Saving matching numbers requires all Appwrite settings. Local management commands and WSGI load the repository's `.env`. Vercel deployments use project environment variables.
 
 ## API
 
@@ -42,22 +42,24 @@ Well-formed inputs return HTTP 200 for either checksum outcome. When the compute
 
 `GET /health/` checks that Django is serving requests. The validation API accepts anonymous requests and uses no browser cookies. `CORS_ALLOWED_ORIGINS` tells browsers which Astro origins can read API responses. Restricting who can submit validations requires authentication in Django.
 
-## Appwrite statistics
+## Private Appwrite storage
 
 The endpoint and project ID are already in `.env.example`. In that Appwrite project:
 
-1. Create a database and a private TablesDB table, such as `validation_events`. Leave public table and row permissions empty.
+1. Use the private `possible_civil_ids` TablesDB table in the `civilid` database. Leave table and row permissions empty so storage is server-only.
 2. Add the following required columns.
 
    | Column | Type |
    | --- | --- |
    | `id_fingerprint` | Varchar, size 64 |
-   | `checksum_matches` | Boolean |
+   | `civil_id_encrypted` | Varchar, size 128 |
 
 3. Create a server API key with the `rows.write` scope. Add the key and the actual database and table IDs to `.env` as `APPWRITE_API_KEY`, `APPWRITE_DATABASE_ID`, and `APPWRITE_TABLE_ID`.
 4. Generate a separate secret with `python -c 'import secrets; print(secrets.token_hex(32))'` and set it as `APPWRITE_FINGERPRINT_SECRET`. Keep this secret stable so repeated numbers group together over time. Store these values only in the server environment or its private `.env`.
 
-Each 12-digit submission can create one Appwrite row with its checksum outcome, a keyed SHA-256 fingerprint of the normalized digits, and Appwrite's creation timestamp. When a write succeeds the API returns `statistics: "recorded"`. If the write cannot be confirmed, the API still returns the checksum verdict with `statistics: "unconfirmed"`. This response can occur after a timeout even if Appwrite received the row.
+5. Generate a separate encryption key with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'` and set it as `APPWRITE_ID_ENCRYPTION_KEY`. Retain this key privately to decrypt records later.
+
+A matching Civil ID is encrypted in Django with Fernet before it is sent to Appwrite. A keyed SHA-256 fingerprint identifies the normalized number, and repeated checks update the same row. A successful save returns `statistics: "recorded"`. A mismatch returns `statistics: "skipped"` and creates no row. `disabled` means storage settings are incomplete. `unconfirmed` means the validator could not confirm a write, which can happen after a timeout.
 
 [Appwrite server authentication](https://appwrite.io/docs/apis/rest) · [TablesDB columns](https://appwrite.io/docs/products/databases/tablesdb/tables)
 
@@ -77,11 +79,12 @@ Each 12-digit submission can create one Appwrite row with its checksum outcome, 
    | `APPWRITE_DATABASE_ID` | The Appwrite database ID |
    | `APPWRITE_TABLE_ID` | The private TablesDB table ID |
    | `APPWRITE_FINGERPRINT_SECRET` | A separate random secret generated with the same command |
+   | `APPWRITE_ID_ENCRYPTION_KEY` | A Fernet key generated separately for record encryption |
 
-   You can add the Appwrite settings as you create the database and table. The checksum API is available while setup is incomplete, and statistics start once all six Appwrite variables are set and the project is redeployed.
+   You can add the Appwrite settings as you create the database and table. The checksum API is available while setup is incomplete, and statistics start once all seven Appwrite variables are set and the project is redeployed.
 
-4. After deploying, open `https://YOUR_API_HOST/health/` and check that it returns `{"status":"ok"}`. Send the synthetic request from the API example to the deployed `/api/v1/validate/` route to check the checksum and the Appwrite write status.
+4. After deploying, open `https://YOUR_API_HOST/health/` and check that it returns `{"status":"ok"}`. Verify storage in a test environment using synthetic values. A live matching request can create a row in the production table.
 
-Keep `DJANGO_SECRET_KEY`, `APPWRITE_API_KEY`, and `APPWRITE_FINGERPRINT_SECRET` in Vercel's backend project settings. The Astro site needs the backend URL for its API integration. Django runs the checksum and holds the storage credentials. Appwrite stores the statistics in a private table. This backend uses no local database or migration step.
+Keep `DJANGO_SECRET_KEY`, `APPWRITE_API_KEY`, `APPWRITE_FINGERPRINT_SECRET`, and `APPWRITE_ID_ENCRYPTION_KEY` in Vercel's backend project settings. The Astro site needs the backend URL for its API integration. Django runs the checksum and holds the storage credentials. Appwrite stores the statistics in a private table. This backend uses no local database or migration step.
 
 [Vercel Django deployment](https://vercel.com/docs/frameworks/full-stack/django) · [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables)
